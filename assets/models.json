@@ -3569,5 +3569,54 @@
     "topP": 0.95,
     "topK": 64,
     "contextSource": "exact"
+  },
+  {
+    "id": "GGUF-Qwen3-0.6B-Q4KM-diskinfer",
+    "name": "Qwen3 0.6B Q4_K_M",
+    "vendor": "Qwen · GGUF",
+    "paramsB": 0.6,
+    "sizeBytes": 378000000,
+    "contextLength": 32768,
+    "contextSource": "exact",
+    "quant": "Q4_K_M",
+    "description": "实验性：diskinfer 磁盘流式引擎加载的 GGUF。权重留在闪存、按计算图换入换出，低内存设备也能跑。支持思考。",
+    "tags": [
+      "实验",
+      "思考",
+      "磁盘流式"
+    ],
+    "modelScopeRepo": "unsloth/Qwen3-0.6B-GGUF",
+    "hfRepo": "unsloth/Qwen3-0.6B-GGUF",
+    "accent": "#B23A48",
+    "recommended": false,
+    "temperature": 0.7,
+    "topP": 0.8,
+    "topK": 20,
+    "engine": "diskinfer",
+    "preferFile": "Qwen3-0.6B-Q4_K_M.gguf"
+  },
+  {
+    "id": "GGUF-Qwen2.5-0.5B-Q4KM-llamacpp",
+    "name": "Qwen2.5 0.5B Q4_K_M",
+    "vendor": "Qwen · GGUF",
+    "paramsB": 0.5,
+    "sizeBytes": 469000000,
+    "contextLength": 32768,
+    "contextSource": "exact",
+    "quant": "Q4_K_M",
+    "description": "实验性：标准 llama.cpp 引擎加载的 GGUF，整模型 mmap 加载。作为多引擎架构的对照组。",
+    "tags": [
+      "实验",
+      "GGUF"
+    ],
+    "modelScopeRepo": "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
+    "hfRepo": "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
+    "accent": "#6A4C93",
+    "recommended": false,
+    "temperature": 0.7,
+    "topP": 0.8,
+    "topK": 20,
+    "engine": "llamacpp",
+    "preferFile": "qwen2.5-0.5b-instruct-q4_k_m.gguf"
   }
 ]

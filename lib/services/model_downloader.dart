@@ -54,6 +54,13 @@ class ModelDownloader {
     if (files == null || files.isEmpty) {
       throw DownloadException('无法获取 ${model.name} 的文件列表，请检查网络后重试');
     }
+    // GGUF 模型通常一个仓库含多个量化版本，用 preferFile 只下指定的那个。
+    final prefer = model.preferFile;
+    if (prefer != null && prefer.isNotEmpty) {
+      final matched =
+          files.where((f) => p.basename(f.path) == prefer).toList();
+      if (matched.isNotEmpty) files = matched;
+    }
     files.sort((a, b) => a.path.compareTo(b.path));
     _cache[model.id] = files;
     return files;
@@ -137,6 +144,8 @@ class ModelDownloader {
     }
     const allowed = [
       '.mnn', '.weight', '.mtok', '.json', '.txt', '.jinja', '.bin',
+      // GGUF 系引擎（diskinfer / llama.cpp）的模型权重格式。
+      '.gguf',
     ];
     return allowed.any(lower.endsWith) ||
         lower.contains('.mnn.weight.') ||

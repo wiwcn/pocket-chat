@@ -22,6 +22,8 @@ class ModelSpec {
     required this.topP,
     required this.topK,
     this.vision = false,
+    this.engine = 'mnn',
+    this.preferFile,
   });
 
   final String id;
@@ -46,6 +48,16 @@ class ModelSpec {
   final int topK;
   /// 是否支持图片输入（MNN Omni 引擎的视觉编码器）。
   final bool vision;
+
+  /// 推理引擎：`mnn`（.mnn 格式）/ `diskinfer`（磁盘流式 GGUF）/ `llamacpp`（标准 GGUF）。
+  /// 默认 mnn，保证既有 157 个模型行为不变。
+  final String engine;
+
+  /// 是否为 GGUF 系模型（由 llama.cpp 类引擎加载）。
+  bool get isGguf => engine == 'diskinfer' || engine == 'llamacpp';
+
+  /// 指定只下载仓库中的某一个文件（GGUF 量化文件用），避免整仓下载。
+  final String? preferFile;
 
   /// 是否具备原生思考/推理能力（模型库以「思考」标签标记）。
   /// 仅对这类模型展示推理强度控制。
@@ -88,6 +100,8 @@ class ModelSpec {
       topP: (json['topP'] as num?)?.toDouble() ?? 0.9,
       topK: (json['topK'] as num?)?.toInt() ?? 40,
       vision: json['vision'] == true,
+      engine: json['engine'] as String? ?? 'mnn',
+      preferFile: json['preferFile'] as String?,
     );
   }
 
@@ -109,6 +123,8 @@ class ModelSpec {
         'topP': topP,
         'topK': topK,
         if (vision) 'vision': true,
+        if (engine != 'mnn') 'engine': engine,
+        if (preferFile != null) 'preferFile': preferFile,
       };
 }
 
@@ -264,6 +280,8 @@ class EngineSettings {
     this.threads = 4,
     this.backend = 'cpu',
     this.useMmap = true,
+    this.arenaMiB = 0,
+    this.useODirect = false,
     this.repetitionPenalty = 1.05,
     this.ngramFactor = 1.1,
     this.enableThinking = true,
@@ -281,6 +299,10 @@ class EngineSettings {
   String backend;
   /// 是否用 mmap 方式加载权重（降低内存峰值）。可在设置里关闭以兼容部分机型。
   bool useMmap;
+  /// GGUF 磁盘流式引擎的权重 arena 大小（MiB）。0 表示交给引擎自动决定。
+  int arenaMiB;
+  /// GGUF 引擎是否使用 O_DIRECT 读取（绕过 page cache，适合大文件顺序读）。
+  bool useODirect;
   /// 重复惩罚：>1 时对已出现的 token 降权，抑制小模型陷入重复循环。
   /// MNN 的 sampler 仅在 repetition_penalty>1 或 ngram_factor>1 时才启用惩罚。
   double repetitionPenalty;
@@ -306,6 +328,8 @@ class EngineSettings {
         'threads': threads,
         'backend': backend,
         'useMmap': useMmap,
+        'arenaMiB': arenaMiB,
+        'useODirect': useODirect,
         'repetitionPenalty': repetitionPenalty,
         'ngramFactor': ngramFactor,
         'enableThinking': enableThinking,
@@ -323,6 +347,8 @@ class EngineSettings {
       threads: (json['threads'] as num?)?.toInt() ?? 4,
       backend: json['backend'] as String? ?? 'cpu',
       useMmap: json['useMmap'] as bool? ?? true,
+      arenaMiB: (json['arenaMiB'] as num?)?.toInt() ?? 0,
+      useODirect: json['useODirect'] as bool? ?? false,
       repetitionPenalty:
           (json['repetitionPenalty'] as num?)?.toDouble() ?? 1.05,
       ngramFactor: (json['ngramFactor'] as num?)?.toDouble() ?? 1.1,

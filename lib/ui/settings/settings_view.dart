@@ -31,6 +31,8 @@ class _SettingsViewState extends State<SettingsView> {
   late bool _useMmap = widget.store.settings.useMmap;
   late bool _enableThinking = widget.store.settings.enableThinking;
   late String _systemPrompt = widget.store.settings.systemPrompt;
+  late int _arenaMiB = widget.store.settings.arenaMiB;
+  late bool _useODirect = widget.store.settings.useODirect;
 
   Future<void> _open(String url) async {
     await SystemLinks.openUrl(url);
@@ -48,6 +50,14 @@ class _SettingsViewState extends State<SettingsView> {
       ..enableThinking = _enableThinking
       ..systemPrompt = _systemPrompt;
     widget.store.updateSettings(settings);
+  }
+
+  /// GGUF 引擎参数单独持久化（会触发已加载 GGUF 模型的重载）。
+  Future<void> _persistGguf() async {
+    await widget.store.setGgufOptions(
+      arenaMiB: _arenaMiB,
+      useODirect: _useODirect,
+    );
   }
 
   ModelSpec? _installedModel(AppStore store) {
@@ -69,6 +79,49 @@ class _SettingsViewState extends State<SettingsView> {
   }
 
   String get _backendLabel => _backend == 'cpu' ? 'CPU' : 'OpenCL';
+
+  Future<void> _pickArena() async {
+    final result = await showDialog<int>(
+      context: context,
+      builder: (context) {
+        var value = _arenaMiB;
+        return StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            title: const Text('磁盘权重缓冲区（arena）'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('0 = 自动；数值越大推理越快，但占用更多内存。'),
+                const SizedBox(height: 12),
+                Slider(
+                  value: value.toDouble().clamp(0, 4096),
+                  min: 0,
+                  max: 4096,
+                  divisions: 16,
+                  label: value == 0 ? '自动' : '$value MiB',
+                  onChanged: (v) =>
+                      setDialogState(() => value = v.round()),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('取消'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(context, value),
+                child: const Text('确定'),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    if (result == null) return;
+    setState(() => _arenaMiB = result);
+    await _persistGguf();
+  }
 
   Future<void> _pickTheme() async {
     final store = widget.store;
@@ -301,6 +354,41 @@ class _SettingsViewState extends State<SettingsView> {
                             trailing: Switch(
                               value: _useMmap,
                               onChanged: _toggleMmap,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 24),
+                      SettingsSection(
+                        title: 'GGUF 引擎（实验性）',
+                        children: [
+                          const Padding(
+                            padding: EdgeInsets.only(bottom: 8),
+                            child: Text(
+                              '以下参数仅对 GGUF 系模型（diskinfer / llama.cpp）生效，'
+                              'MNN 模型不受影响。',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ),
+                          SettingItem(
+                            title: '磁盘权重缓冲区（arena）',
+                            description: _arenaMiB == 0
+                                ? '自动 · 由引擎按模型决定'
+                                : '$_arenaMiB MiB · 越大越快，占用内存越高',
+                            trailing: const SettingChevron(),
+                            onTap: _pickArena,
+                          ),
+                          SettingItem(
+                            title: '直接磁盘读取（O_DIRECT）',
+                            description: _useODirect
+                                ? '已开启 · 绕过系统缓存'
+                                : '已关闭 · 使用页缓存',
+                            trailing: Switch(
+                              value: _useODirect,
+                              onChanged: (v) {
+                                setState(() => _useODirect = v);
+                                _persistGguf();
+                              },
                             ),
                           ),
                         ],

@@ -11,16 +11,31 @@ import '../core/thinking.dart';
 import '../services/background_downloads.dart';
 import '../services/chat_store.dart';
 import '../services/debug_log.dart';
+import '../services/engine.dart';
+import '../services/llamacpp_engine.dart';
 import '../services/mnn_engine.dart';
 import '../services/model_downloader.dart';
+import '../services/system_links.dart';
 
 class AppStore extends ChangeNotifier {
   AppStore();
 
   final ChatStore _store = ChatStore();
   final ModelDownloader _downloader = ModelDownloader();
-  final MnnEngine engine = MnnEngine();
+  final MnnEngine mnnEngine = MnnEngine();
+  final LlamaCppEngine llamaEngine = LlamaCppEngine();
   StreamSubscription<EngineEvent>? _engineSub;
+  StreamSubscription<EngineEvent>? _llamaSub;
+
+  /// 当前活跃引擎：按模型的 engine 字段路由。默认 MNN。
+  ChatEngine get engine =>
+      activeModel != null && activeModel!.isGguf ? llamaEngine : mnnEngine;
+
+  /// 释放所有引擎，避免引擎路由 getter 在模型切换时序中释放错实例。
+  Future<void> releaseAllEngines() async {
+    await mnnEngine.release();
+    await llamaEngine.release();
+  }
 
   List<ModelSpec> catalog = const [];
   final Set<String> installed = {};
@@ -75,8 +90,13 @@ class AppStore extends ChangeNotifier {
     if (!booting) return;
     debugLog.info('app', 'init start');
     try {
-      await engine.initialize();
-      _engineSub = engine.events.listen(_onEngineEvent);
+      await mnnEngine.initialize();
+      _engineSub = mnnEngine.events.listen(_onEngineEvent);
+      // GGUF 引擎：注入 nativeLibraryDir（APK 解压静态引擎 ELF 处），并订阅事件。
+      final nativeDir = await SystemLinks.nativeLibraryDir();
+      llamaEngine.configure(nativeLibraryDir: nativeDir);
+      await llamaEngine.initialize();
+      _llamaSub = llamaEngine.events.listen(_onEngineEvent);
       _prefs = await _store.loadPreferences();
       themeMode = ThemeMode.values.firstWhere(
         (m) => m.name == (_prefs['themeMode'] as String? ?? 'system'),
@@ -170,9 +190,27 @@ class AppStore extends ChangeNotifier {
   /// 无模型加载时是安全的空操作（Dart 侧直接返回）。
   Future<bool> applyThinking() async {
     if (!modelReady) return false;
-    final ok = await engine.setConfig(settings.thinkingConfigOverrides());
+    // GGUF 系引擎无运行时 set_config，思考开关在每轮 generate 请求里下发。
+    if (activeModel?.isGguf == true) return false;
+    final ok = await mnnEngine.setConfig(settings.thinkingConfigOverrides());
     debugLog.info('model', 'applyThinking: enable=${settings.enableThinking}, ok=$ok');
     return ok;
+  }
+
+  /// GGUF 引擎设置（arena / O_DIRECT）变更后需重新加载才能生效。
+  Future<void> setGgufOptions({int? arenaMiB, bool? useODirect}) async {
+    if (arenaMiB != null) settings.arenaMiB = arenaMiB;
+    if (useODirect != null) settings.useODirect = useODirect;
+    await _store.saveSettings(settings);
+    debugLog.info('settings',
+        'arenaMiB=${settings.arenaMiB}, useODirect=${settings.useODirect}');
+    if (modelReady && activeModel?.isGguf == true) {
+      await releaseAllEngines();
+      modelReady = false;
+      activeModel = null;
+      loadHint = '引擎参数已更新，下次进入对话将重新加载';
+    }
+    notifyListeners();
   }
 
   /// 更新 mmap 开关。已加载模型时先释放，下次加载按新设置生效。
@@ -183,7 +221,7 @@ class AppStore extends ChangeNotifier {
     debugLog.info('settings', 'useMmap=$value');
     if (modelReady) {
       await debugLog.checkpoint('model', 'reload after mmap toggle');
-      await engine.release();
+      await releaseAllEngines();
       modelReady = false;
       activeModel = null;
       loadHint = '加载方式已更新，下次进入对话将重新加载';
@@ -309,7 +347,7 @@ class AppStore extends ChangeNotifier {
         await stopGeneration();
         _finishStreaming();
       }
-      await engine.release();
+      await releaseAllEngines();
       activeModel = null;
       modelReady = false;
     }
@@ -323,6 +361,21 @@ class AppStore extends ChangeNotifier {
   Future<String> _configPath(ModelSpec spec) async {
     final dir = await _store.modelDir(spec.id);
     return p.join(dir, 'config.json');
+  }
+
+  /// 找到模型目录下第一个 .gguf 权重文件（GGUF 系引擎用）。
+  Future<String?> _ggufPath(ModelSpec spec) async {
+    final dir = Directory(await _store.modelDir(spec.id));
+    if (!await dir.exists()) return null;
+    final files = await dir
+        .list(recursive: true)
+        .where((e) => e is File && e.path.toLowerCase().endsWith('.gguf'))
+        .cast<File>()
+        .toList();
+    if (files.isEmpty) return null;
+    // 优先选体积最大的（通常是主权重，而非 mmproj）。
+    files.sort((a, b) => b.lengthSync().compareTo(a.lengthSync()));
+    return files.first.path;
   }
 
   /// 把 model id 转成安全的目录名（mmap 临时目录用）。
@@ -339,7 +392,59 @@ class AppStore extends ChangeNotifier {
     await debugLog.checkpoint('model',
         'load start: id=${spec.id}, params=${spec.paramsLabel}, useMmap=${settings.useMmap}, threads=${settings.threads}, backend=${settings.backend}');
     try {
-      await engine.release();
+      await releaseAllEngines();
+
+      // ---- GGUF 系引擎（diskinfer / llama.cpp）----
+      if (spec.isGguf) {
+        final gguf = await _ggufPath(spec);
+        if (gguf == null) {
+          engineError = '未找到 .gguf 权重文件，请重新下载';
+          loadHint = null;
+          debugLog.error('model', 'gguf not found: ${spec.id}');
+          return false;
+        }
+        final env = <String, String>{};
+        final args = <String>[];
+        // 磁盘流式引擎：下发 arena 大小与 O_DIRECT 开关。
+        if (spec.engine == 'diskinfer') {
+          if (settings.arenaMiB > 0) {
+            args.add('--arena');
+            args.add('${settings.arenaMiB}');
+          }
+          if (settings.useODirect) {
+            env['LLAMA_DISK_ODIRECT'] = '1';
+          } else {
+            env['LLAMA_DISK_ODIRECT'] = '0';
+          }
+        }
+        final ok = await llamaEngine.load(EngineLoadSpec(
+          modelPath: gguf,
+          engineId: spec.engine,
+          contextLength: spec.contextLength > 0 ? spec.contextLength : 4096,
+          args: args,
+          env: env,
+        ));
+        if (!ok) {
+          activeModel = null;
+          modelReady = false;
+          engineError = 'GGUF 引擎启动失败：请查看调试日志';
+          loadHint = null;
+          return false;
+        }
+        activeModel = spec;
+        modelReady = true;
+        loadHint = '${spec.name} 已就绪';
+        _loadHintTimer?.cancel();
+        _loadHintTimer = Timer(const Duration(seconds: 3), () {
+          if (loadHint == '${spec.name} 已就绪') {
+            loadHint = null;
+            notifyListeners();
+          }
+        });
+        return true;
+      }
+
+      // ---- MNN 引擎（.mnn 格式）----
       final path = await _configPath(spec);
       // 用应用私有目录作为 mmap 临时路径，降低大模型推理时的内存峰值。
       // 只有设置里开启 mmap 时才创建并使用该目录。
@@ -367,18 +472,20 @@ class AppStore extends ChangeNotifier {
       final overrides =
           settings.encodeOverrides(spec, mmapDir: mmapDir);
       await debugLog.checkpoint('model', 'native load begin: $overrides');
-      var ok = await engine.load(
+      var ok = await engine.load(EngineLoadSpec(
+        modelPath: path,
         configPath: path,
         overridesJson: overrides,
-      );
+      ));
       // 部分模型/设备不支持 mmap，回退到整块加载再试一次。
       if (!ok && mmapDir != null && settings.useMmap) {
         await debugLog.checkpoint('model', 'mmap load failed, retry without mmap');
-        ok = await engine.load(
+        ok = await engine.load(EngineLoadSpec(
+          modelPath: path,
           configPath: path,
           overridesJson:
               settings.encodeOverrides(spec, useMmapOverride: false),
-        );
+        ));
       }
       await debugLog.checkpoint('model', 'native load result: $ok');
       if (!ok) {
@@ -521,11 +628,16 @@ class AppStore extends ChangeNotifier {
     // 留出余量，从最新消息往旧消息累加。
     final recent = _fitHistoryToContext(byCount, activeModel?.contextLength ?? 0);
     try {
-      await engine.generate(
+      await engine.generate(EngineGenerateRequest(
         history: recent,
         systemPrompt: settings.systemPromptWithThinking(),
         maxTokens: settings.maxNewTokens,
-      );
+        temperature: settings.temperature,
+        topP: settings.topP,
+        topK: settings.topK,
+        repeatPenalty: settings.repetitionPenalty,
+        enableThinking: settings.enableThinking,
+      ));
     } catch (e) {
       _finishStreaming();
       if (session.messages.isNotEmpty) {
@@ -715,7 +827,7 @@ class AppStore extends ChangeNotifier {
       _finishStreaming();
     }
     await debugLog.checkpoint('model', 'release begin');
-    await engine.release();
+    await releaseAllEngines();
     modelReady = false;
     activeModel = null;
     debugLog.info('model', 'released');
@@ -726,7 +838,9 @@ class AppStore extends ChangeNotifier {
   void dispose() {
     _loadHintTimer?.cancel();
     _engineSub?.cancel();
-    engine.dispose();
+    _llamaSub?.cancel();
+    mnnEngine.dispose();
+    llamaEngine.dispose();
     _downloader.dispose();
     super.dispose();
   }

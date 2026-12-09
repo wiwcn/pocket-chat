@@ -31,6 +31,16 @@ class SystemLinks {
     } catch (_) {}
   }
 
+  /// nativeLibraryDir：APK 安装时解压 native so / 引擎 ELF 的目录。
+  /// 多推理引擎用它定位随包安装的静态引擎二进制（该目录允许执行）。
+  static Future<String> nativeLibraryDir() async {
+    try {
+      return await _channel.invokeMethod<String>('nativeLibraryDir') ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
   /// 通过系统分享面板把一个应用私有文件发送出去（如调试日志）。
   static Future<bool> shareFile(String path, {String? mimeType}) async {
     try {

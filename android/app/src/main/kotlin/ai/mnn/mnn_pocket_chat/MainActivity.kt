@@ -32,6 +32,11 @@ class MainActivity : FlutterActivity() {
             SYSTEM_CHANNEL,
         ).setMethodCallHandler { call, result ->
             when (call.method) {
+                "nativeLibraryDir" -> {
+                    // 多引擎架构：静态引擎 ELF 以 lib*.so 形式随 APK 安装到
+                    // nativeLibraryDir（该目录允许执行），Dart 侧 Process.start 用。
+                    result.success(applicationInfo.nativeLibraryDir)
+                }
                 "openUrl" -> {
                     val url = call.argument<String>("url")
                     if (url == null || !url.startsWith("https://")) {

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/format.dart';
 import '../../core/models.dart';
+import '../../services/engine.dart';
 import '../../state/app_store.dart';
 import '../chat/chat_view.dart';
 import '../widgets/model_icon.dart';
@@ -634,6 +635,7 @@ class _ModelItem extends StatelessWidget {
                         ),
                         const SizedBox(height: 2),
                         Text(
+                          '${model.isGguf ? '${EngineKind.label(model.engine)} · ' : ''}'
                           '${model.vendor} · ${formatBytes(model.sizeBytes)} · '
                           '${model.contextLabel}',
                           maxLines: 1,

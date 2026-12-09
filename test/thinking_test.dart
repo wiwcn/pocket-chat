@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mnn_pocket_chat/core/models.dart';
 import 'package:mnn_pocket_chat/core/thinking.dart';
+import 'package:mnn_pocket_chat/services/engine.dart';
 
 void main() {
   group('splitThinking', () {
@@ -242,6 +243,63 @@ void main() {
       });
       expect(reasoning.isReasoning, isTrue);
       expect(plain.isReasoning, isFalse);
+    });
+  });
+
+
+  group('多推理引擎', () {
+    ModelSpec modelWithEngine(String engine) => ModelSpec(
+          id: 'gguf-$engine',
+          name: 'GGUF $engine',
+          vendor: 'Qwen',
+          paramsB: 0.6,
+          sizeBytes: 378000000,
+          contextLength: 32768,
+          quant: 'Q4_K_M',
+          description: 'test',
+          tags: const [],
+          modelScopeRepo: 'r',
+          hfRepo: 'h',
+          accentHex: '#000000',
+          recommended: false,
+          temperature: 0.7,
+          topP: 0.8,
+          topK: 20,
+          engine: engine,
+          preferFile: 'model-q4_k_m.gguf',
+        );
+
+    test('engine 字段默认 mnn，JSON 往返保留', () {
+      final m = modelWithEngine('mnn');
+      expect(m.engine, 'mnn');
+      expect(m.isGguf, isFalse);
+      final back = ModelSpec.fromJson(m.toJson());
+      expect(back.engine, 'mnn');
+    });
+
+    test('diskinfer / llamacpp 被识别为 GGUF 引擎', () {
+      for (final e in ['diskinfer', 'llamacpp']) {
+        final m = modelWithEngine(e);
+        expect(m.isGguf, isTrue, reason: '$e 应为 GGUF');
+        final back = ModelSpec.fromJson(m.toJson());
+        expect(back.engine, e);
+        expect(back.preferFile, 'model-q4_k_m.gguf');
+      }
+    });
+
+    test('EngineKind 判定与标签', () {
+      expect(EngineKind.isGguf('diskinfer'), isTrue);
+      expect(EngineKind.isGguf('llamacpp'), isTrue);
+      expect(EngineKind.isGguf('mnn'), isFalse);
+      expect(EngineKind.label('llamacpp'), 'llama.cpp');
+      expect(EngineKind.label('mnn'), 'MNN');
+    });
+
+    test('arena 与 O_DIRECT 设置 JSON 往返', () {
+      final s = EngineSettings(arenaMiB: 2048, useODirect: true);
+      final back = EngineSettings.fromJson(s.toJson());
+      expect(back.arenaMiB, 2048);
+      expect(back.useODirect, isTrue);
     });
   });
 }
